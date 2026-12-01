@@ -339,6 +339,19 @@ export async function verifyMobileTables() {
         ('school_terms', 'SELECT'),
         ('cycle_period_templates', 'SELECT')
     ),
+    local_auths_select_columns(column_name) AS (
+      VALUES
+        ('user_id'),
+        ('password_hash'),
+        ('salt'),
+        ('must_reset')
+    ),
+    local_auths_update_columns(column_name) AS (
+      VALUES
+        ('password_hash'),
+        ('salt'),
+        ('must_reset')
+    ),
     required_session_constraints(constraint_name, constraint_type) AS (
       VALUES
         ('mobile_parent_sessions_family_shape_check', 'c'),
@@ -733,6 +746,79 @@ export async function verifyMobileTables() {
            to_regclass('public.' || expected.table_name),
            expected.privilege_name
          )
+
+      UNION ALL
+
+      SELECT 'runtime role lacks SELECT on public.local_auths.' || expected.column_name
+      FROM local_auths_select_columns expected
+      WHERE NOT has_column_privilege(
+        current_user,
+        to_regclass('public.local_auths'),
+        expected.column_name,
+        'SELECT'
+      )
+
+      UNION ALL
+
+      SELECT 'runtime role lacks UPDATE on public.local_auths.' || expected.column_name
+      FROM local_auths_update_columns expected
+      WHERE NOT has_column_privilege(
+        current_user,
+        to_regclass('public.local_auths'),
+        expected.column_name,
+        'UPDATE'
+      )
+
+      UNION ALL
+
+      SELECT 'runtime role has table-level UPDATE on public.local_auths'
+      WHERE has_table_privilege(
+        current_user,
+        to_regclass('public.local_auths'),
+        'UPDATE'
+      )
+
+      UNION ALL
+
+      SELECT 'runtime role has INSERT on public.local_auths'
+      WHERE has_table_privilege(
+        current_user,
+        to_regclass('public.local_auths'),
+        'INSERT'
+      )
+        OR has_any_column_privilege(
+          current_user,
+          to_regclass('public.local_auths'),
+          'INSERT'
+        )
+
+      UNION ALL
+
+      SELECT 'runtime role has DELETE on public.local_auths'
+      WHERE has_table_privilege(
+        current_user,
+        to_regclass('public.local_auths'),
+        'DELETE'
+      )
+
+      UNION ALL
+
+      SELECT 'runtime role has UPDATE on disallowed column public.local_auths.' || actual.attname
+      FROM pg_attribute actual
+      WHERE actual.attrelid = to_regclass('public.local_auths')
+        AND actual.attnum > 0
+        AND NOT actual.attisdropped
+        AND NOT EXISTS (
+          SELECT 1
+          FROM local_auths_update_columns expected
+          WHERE expected.column_name = actual.attname
+        )
+        AND has_column_privilege(
+          current_user,
+          actual.attrelid,
+          actual.attname,
+          'UPDATE'
+        )
 
       UNION ALL
 

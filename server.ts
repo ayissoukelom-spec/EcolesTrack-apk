@@ -57,6 +57,27 @@ import { getNewPasswordPolicyError } from "./src/utils/passwordPolicy";
 
 const logger = new Logger("ExpressServer");
 
+const logMobileAuthError = (message: string, error: unknown): void => {
+  try {
+    logger.error(message, error instanceof Error ? error.name : "UnknownError");
+  } catch {
+    // Logging failures must not prevent an HTTP error response.
+  }
+};
+
+const logMobileAuthAudit = (
+  action: string,
+  actor: string,
+  details: Record<string, unknown>,
+  status: "SUCCESS" | "FAILURE",
+): void => {
+  try {
+    logger.audit(action, actor, details, status);
+  } catch (error) {
+    logMobileAuthError("Mobile authentication audit logging failed.", error);
+  }
+};
+
 const isVerifiedLocalTuitionReminderTestDatabase = async (): Promise<boolean> => {
   if (!isLocalTuitionReminderTestEnvironment()) return false;
   try {
@@ -595,44 +616,62 @@ app.post("/api/mobile/parent/visit", requireAuth, requireParentRoleOnly, rateLim
 });
 
 app.post("/api/mobile/parent/change-password", rateLimit(15, 60000), async (req, res) => {
-  const { email, identifier, phoneCountryCode, currentPassword, newPassword } = req.body ?? {};
-  const loginIdentifier = String(identifier ?? email ?? '').trim();
-  if (!loginIdentifier || !currentPassword || !newPassword) {
-    return res.status(400).json({
-      error: "Identifiant, mot de passe actuel et nouveau mot de passe sont requis.",
-      code: "BAD_REQUEST"
-    });
-  }
+  try {
+    const { email, identifier, phoneCountryCode, currentPassword, newPassword } = req.body ?? {};
+    const loginIdentifier = String(identifier ?? email ?? '').trim();
+    if (!loginIdentifier || !currentPassword || !newPassword) {
+      return res.status(400).json({
+        error: "Identifiant, mot de passe actuel et nouveau mot de passe sont requis.",
+        code: "BAD_REQUEST"
+      });
+    }
 
-  const passwordPolicyError = getNewPasswordPolicyError(String(newPassword));
-  if (passwordPolicyError) {
-    return res.status(400).json({
-      error: passwordPolicyError,
-      code: "INVALID_PASSWORD"
-    });
-  }
+    const passwordPolicyError = getNewPasswordPolicyError(String(newPassword));
+    if (passwordPolicyError) {
+      return res.status(400).json({
+        error: passwordPolicyError,
+        code: "INVALID_PASSWORD"
+      });
+    }
 
-  const user = await authenticateMobileParentLogin(loginIdentifier, String(currentPassword), phoneCountryCode, store);
-  if (!user) {
-    return res.status(401).json({
-      error: "Identifiants de connexion incorrects.",
-      code: "BAD_CREDENTIALS"
-    });
-  }
+    const user = await authenticateMobileParentLogin(loginIdentifier, String(currentPassword), phoneCountryCode, store);
+    if (!user) {
+      return res.status(401).json({
+        error: "Identifiants de connexion incorrects.",
+        code: "BAD_CREDENTIALS"
+      });
+    }
 
-  if (!user.salt) {
+    if (!user.salt) {
+      return res.status(500).json({
+        error: "Impossible de changer le mot de passe pour ce compte.",
+        code: "INTERNAL_ERROR"
+      });
+    }
+
+    const newSalt = crypto.randomBytes(16).toString("hex");
+    const newHash = crypto.pbkdf2Sync(newPassword, newSalt, 310000, 64, "sha512").toString("hex");
+    const updateResult = await dbQuery(
+      `UPDATE local_auths SET password_hash = $1, salt = $2, must_reset = false WHERE user_id = $3`,
+      [newHash, newSalt, Number(user.id)],
+    );
+    if (updateResult.rowCount !== 1) {
+      logMobileAuthError("Mobile parent password update did not update exactly one credential row.", new Error("Unexpected row count."));
+      return res.status(500).json({
+        error: "Impossible de changer le mot de passe pour ce compte.",
+        code: "INTERNAL_ERROR"
+      });
+    }
+
+    logMobileAuthAudit("PARENT_CHANGE_PASSWORD", user.id, {}, "SUCCESS");
+    return res.json({ success: true });
+  } catch (error) {
+    logMobileAuthError("Mobile parent password change failed.", error);
     return res.status(500).json({
-      error: "Impossible de changer le mot de passe pour ce compte.",
+      error: "Impossible de changer le mot de passe. Réessayez.",
       code: "INTERNAL_ERROR"
     });
   }
-
-  const newSalt = crypto.randomBytes(16).toString("hex");
-  const newHash = crypto.pbkdf2Sync(newPassword, newSalt, 310000, 64, "sha512").toString("hex");
-  await dbQuery(`UPDATE local_auths SET password_hash = $1, salt = $2, must_reset = false WHERE user_id = $3`, [newHash, newSalt, Number(user.id)]);
-
-  logger.audit("PARENT_CHANGE_PASSWORD", user.id, {}, "SUCCESS");
-  return res.json({ success: true });
 });
 
 // 1b. POST /api/mobile/parent/refresh-token (Refresh Token Rotation - RTR)
