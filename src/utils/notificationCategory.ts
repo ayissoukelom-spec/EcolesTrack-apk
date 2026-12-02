@@ -6,6 +6,9 @@ type ParentNotificationClassificationInput = Pick<AppNotification, "type" | "tit
   category?: string;
   target?: string;
   metadata?: { target?: string | null } | null;
+  publicationId?: number | null;
+  evaluationId?: number | null;
+  dedupeKey?: string | null;
 };
 
 const normalizeNotificationText = (text?: string) =>
@@ -73,8 +76,14 @@ export function classifyParentNotification(notif: ParentNotificationClassificati
 }
 
 export function mapParentNotificationType(
-  notif: Pick<AppNotification, "type" | "title" | "message">,
+  notif: ParentNotificationClassificationInput,
 ): AppNotificationType {
+  if (notif.type === "grade" && /^grade-\d+-event-\d+$/.test(notif.dedupeKey ?? "")) {
+    return "grade";
+  }
+  if (notif.publicationId != null || notif.evaluationId != null) {
+    return "homework";
+  }
   if (notif.type === "grade" && classifyParentNotification(notif) === "homework") {
     return "homework";
   }

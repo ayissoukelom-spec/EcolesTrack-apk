@@ -17,7 +17,7 @@ import { mapWebParentToMobileParent, mapWebStudentToChild } from './mobileAdapte
 import { submitAbsenceJustificationForReview } from './absenceJustification';
 import { getParentAttendance } from './parentAttendance';
 import { normalizeParentLoginPhone, selectUniqueParentPhoneMatch } from './parentLogin';
-import { mapParentNotificationType } from '../src/utils/notificationCategory.js';
+import { mapParentNotificationResponse } from '../src/utils/parentNotificationResponse.js';
 import {
   filterCompletedGroupedPublicationNotifications,
   getCompletedGroupedPublicationIds,
@@ -699,12 +699,14 @@ export class PostgresStore {
       is_read: boolean;
       created_at: string;
       publicationId: number | null;
+      evaluationId: number | null;
       dedupeKey: string | null;
       invalidationDomain: string | null;
       invalidationChildId: string | null;
     }>(`
       SELECT n.id, n.title, n.body, n.type, n.is_read, n.created_at,
-             n.publication_id AS "publicationId", n.dedupe_key AS "dedupeKey",
+             n.publication_id AS "publicationId", n.evaluation_id AS "evaluationId",
+             n.dedupe_key AS "dedupeKey",
              CASE
                WHEN n.dedupe_key ~ '^grade-[0-9]+-event-[0-9]+$' THEN 'grades'
                WHEN n.dedupe_key ~ '^invalidate-attendance-' THEN 'attendance'
@@ -785,22 +787,11 @@ export class PostgresStore {
       }
     }
 
-    return visibleRows.map((row) => ({
-      id: String(row.id),
+    return visibleRows.map((row) => mapParentNotificationResponse(
+      row,
       parentId,
-      title: row.title,
-      message: row.body,
-      type: mapParentNotificationType({ type: row.type, title: row.title, message: row.body }),
-      read: row.is_read,
-      createdAt: row.created_at,
-      deepLink: undefined,
-      attachments: (attachmentsByNotification.get(row.id) ?? []).map(({ filePath: _filePath, ...attachment }) => attachment),
-      dataInvalidationId: row.invalidationDomain
-        ? row.dedupeKey ?? undefined
-        : undefined,
-      dataInvalidationDomain: row.invalidationDomain ?? undefined,
-      dataInvalidationEntityIds: row.invalidationChildId ? [row.invalidationChildId] : undefined,
-    }));
+      (attachmentsByNotification.get(row.id) ?? []).map(({ filePath: _filePath, ...attachment }) => attachment),
+    ));
   }
 
   public async getInAppNotificationAttachment(
